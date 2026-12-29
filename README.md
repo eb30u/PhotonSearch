@@ -6,6 +6,12 @@
 
 Press **Alt + Space** to open the floating search bar. Type to find files, folders and apps. Use **Ctrl + Up** or **Ctrl + Down** to switch between Search, Media, Reminders and Notes.
 
+## Download for Windows x64
+
+[Download PhotonSearch for Windows](https://github.com/eb30u/PhotonSearch/releases/latest/download/PhotonSearch-Windows-x64.exe) or [view the release notes and SHA-256 checksum](https://github.com/eb30u/PhotonSearch/releases/latest).
+
+Run the EXE directly with Microsoft Edge WebView2 Runtime installed. This build is unsigned. Close any other launcher using Alt + Space before starting PhotonSearch.
+
 ## Windows build
 
 Install Rust stable for MSVC, Visual Studio 2022 C++ Build Tools, the Windows SDK, Node.js 24 and WebView2. From PowerShell at the repository root, run the following commands.
