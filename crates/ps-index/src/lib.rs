@@ -17,6 +17,8 @@
 
 pub mod matching;
 mod persist;
+mod store;
+use store::Store;
 mod scan;
 #[cfg(test)]
 mod testutil;
@@ -203,9 +205,9 @@ impl EntryFilter<'_> {
 /// In-memory filename index.
 #[derive(Debug, Default)]
 pub struct FilenameIndex {
-    pub(crate) arena: Vec<u8>,
-    pub(crate) entries: Vec<EntryRec>,
-    pub(crate) blooms: Vec<u64>,
+    pub(crate) arena: Store<u8>,
+    pub(crate) entries: Store<EntryRec>,
+    pub(crate) blooms: Store<u64>,
     pub(crate) dirs: Vec<DirRec>,
     /// Per-directory character bloom over the full directory path; keeps the
     /// path-match phase cheap (most directories are rejected in ~2ns).
@@ -316,9 +318,9 @@ pub(crate) fn ext_len_of(name: &str) -> u8 {
 
 #[derive(Default)]
 pub(crate) struct IndexBuilder {
-    pub(crate) arena: Vec<u8>,
-    pub(crate) entries: Vec<EntryRec>,
-    pub(crate) blooms: Vec<u64>,
+    pub(crate) arena: Store<u8>,
+    pub(crate) entries: Store<EntryRec>,
+    pub(crate) blooms: Store<u64>,
     pub(crate) dirs: Vec<DirRec>,
     pub(crate) dir_blooms: Vec<u64>,
     pub(crate) dir_map: HashMap<String, u32>,
@@ -343,6 +345,12 @@ impl IndexBuilder {
         if let Some(&id) = self.dir_map.get(path) {
             return id;
         }
+        let id = self.append_dir(path);
+        self.dir_map.insert(path.to_string(), id);
+        id
+    }
+
+    fn append_dir(&mut self, path: &str) -> u32 {
         let id = self.dirs.len() as u32;
         let (off, len) = self.push_str(path);
         self.dirs.push(DirRec {
@@ -351,7 +359,6 @@ impl IndexBuilder {
             reserved: 0,
         });
         self.dir_blooms.push(matching::bloom_for_str(path));
-        self.dir_map.insert(path.to_string(), id);
         id
     }
 
@@ -1229,24 +1236,10 @@ impl FilenameIndex {
 
     // -- incremental updates ------------------------------------------------
 
-    fn ensure_dir_map(&mut self) -> &mut HashMap<String, u32> {
-        if self.dir_map.is_none() {
-            let mut map = HashMap::with_capacity(self.dirs.len());
-            for (id, d) in self.dirs.iter().enumerate() {
-                map.insert(self.arena_str(d.path_off, d.path_len).to_string(), id as u32);
-            }
-            self.dir_map = Some(map);
-        }
-        self.dir_map.as_mut().unwrap()
-    }
-
     fn intern_dir_mut(&mut self, path: &str) -> u32 {
-        if let Some(&id) = self.dir_map.as_ref().and_then(|m| m.get(path)) {
-            return id;
-        }
-        if self.dir_map.is_none() {
-            self.ensure_dir_map();
-        }
+        // Only cache directories touched by live changes. A duplicate ID
+        // for a snapshot directory is harmless; identity is the full path.
+        self.dir_map.get_or_insert_with(HashMap::new);
         if let Some(&id) = self.dir_map.as_ref().and_then(|m| m.get(path)) {
             return id;
         }
@@ -1314,6 +1307,31 @@ impl FilenameIndex {
         true
     }
 
+    /// Drop descendants in one batched pass; never walk the volume for a deletion.
+    pub fn remove_descendants(&mut self, paths: &[String]) -> bool {
+        if paths.is_empty() { return false; }
+        let mut removed = vec![false; self.dirs.len()];
+        let mut any = false;
+        for (id, flag) in removed.iter_mut().enumerate() {
+            let dir = self.dir_path_slice(id);
+            *flag = paths.iter().any(|path| {
+                dir.get(..path.len()).is_some_and(|p| p.eq_ignore_ascii_case(path))
+                    && matches!(dir.as_bytes().get(path.len()), None | Some(b'\\'))
+            });
+            any |= *flag;
+        }
+        if !any { return false; }
+        let before = self.live;
+        for rec in self.entries.iter_mut() {
+            if rec.kind != KIND_TOMBSTONE && removed.get(rec.dir as usize) == Some(&true) {
+                rec.kind = KIND_TOMBSTONE;
+                self.live -= 1;
+            }
+        }
+        if self.live != before { self.invalidate_cache(); }
+        before != self.live
+    }
+
     /// Remove one entry by full path (watcher path). Tombstones are compacted
     /// lazily; search skips them. Returns true when something was removed.
     pub fn remove_path(&mut self, path: &str) -> bool {
@@ -1363,8 +1381,8 @@ impl FilenameIndex {
         if dead == 0 {
             return;
         }
-        let mut new_entries = Vec::with_capacity(self.live);
-        let mut new_blooms = Vec::with_capacity(self.live);
+        let mut new_entries = Store::with_capacity(self.live);
+        let mut new_blooms = Store::with_capacity(self.live);
         for (i, rec) in self.entries.iter().enumerate() {
             if rec.kind == KIND_TOMBSTONE {
                 continue;

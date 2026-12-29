@@ -1819,20 +1819,12 @@ fn run_background_inner(engine: &Arc<Engine>) {
     let roots = engine.configured_roots();
     // Taken even with no roots, so only a request made during this pass is left pending.
     let forced = engine.force_rescan.swap(false, Ordering::SeqCst);
-    if !roots.is_empty() {
-        let current_roots: Vec<String> = roots.iter().map(|root| ps_index::normalize_root(root)).collect();
-        let empty = engine.index.read().unwrap().is_empty();
-        let rescan = forced || {
-            let index = engine.index.read().unwrap();
-            empty
-                || index.roots() != current_roots.as_slice()
-                || now_ms() - index.built_at() > REFRESH_INTERVAL_MS
-        };
-        if rescan {
-            engine.set_phase("scanning files");
-            scan_into_index(engine, &roots, true);
-            engine.save_index();
-        }
+    // One catch-up pass for changes made while closed. The live watcher
+    // no longer starts a second, competing full scan on registration.
+    if !roots.is_empty() && (forced || !engine.paused.load(Ordering::SeqCst)) {
+        engine.set_phase("scanning files");
+        scan_into_index(engine, &roots, true);
+        engine.save_index();
     }
     if engine.content_handle().is_some_and(|c|c.is_readonly()) { return; }
     if forced {
@@ -1923,13 +1915,7 @@ fn refresh_loop(engine: std::sync::Weak<Engine>) {
         if periodic.as_ref().is_some_and(|h| !h.is_finished()) { continue; }
         periodic = std::thread::Builder::new().name("ps-periodic".into()).spawn(move || {
             ps_windows::lower_thread_priority();
-            let roots = engine.configured_roots();
-            if !roots.is_empty() {
-                scan_into_index(&engine, &roots, false);
-                if !engine.shutdown.load(Ordering::SeqCst) {
-                    engine.save_index();
-                }
-            }
+            // File updates are handled by the watcher and its overflow recovery.
             let (apps, _) = ps_sources::apps::scan();
             if !apps.is_empty() {
                 save_app_cache(&engine.config.data_dir, &apps);
@@ -1948,7 +1934,7 @@ fn refresh_loop(engine: std::sync::Weak<Engine>) {
 
 /// Rebuild the filename index from disk. `report_progress` publishes the walker's
 /// running count (status shows it once it passes the live index); the quiet
-/// periodic refresh keeps the shown count steady.
+/// overflow recovery keeps the shown count steady.
 /// A scan cut short by shutdown never replaces the live index.
 fn scan_into_index(engine: &Arc<Engine>, roots: &[PathBuf], report_progress: bool) {
     let _scan_guard = engine.filename_scan.lock().unwrap_or_else(|e| e.into_inner());

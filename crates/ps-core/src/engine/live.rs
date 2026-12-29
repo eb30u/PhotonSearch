@@ -15,12 +15,13 @@ pub(super) struct Changes {
     last_scan: Instant,
     replay: HashSet<PathBuf>,
     worker: Option<std::thread::JoinHandle<()>>,
+    watch_failed: bool,
     first: bool,
 }
 
 impl Changes {
     pub(super) fn new() -> Self {
-        let (tx, rx) = mpsc::sync_channel(1024);
+        let (tx, rx) = mpsc::sync_channel(8192);
         let overflow = Arc::new(AtomicBool::new(false));
         let flag = overflow.clone();
         let watcher = notify::recommended_watcher(move |ev: notify::Result<notify::Event>| match ev {
@@ -32,6 +33,9 @@ impl Changes {
                     return;
                 }
                 for path in e.paths {
+                    if path.extension().is_some_and(|ext| ext == "psmap")
+                        && path.file_name().is_some_and(|n| n.to_string_lossy().starts_with("photon-"))
+                    { continue; }
                     if path.components().any(|c| {
                         c.as_os_str().to_str().is_some_and(|name| {
                             ps_index::DEFAULT_JUNK_DIRS
@@ -59,6 +63,7 @@ impl Changes {
             last_scan: Instant::now(),
             replay: HashSet::new(),
             worker: None,
+            watch_failed: false,
             first: true,
         }
     }
@@ -72,7 +77,7 @@ impl Changes {
             std::thread::sleep(Duration::from_secs(2));
             return;
         }
-        let timeout = if self.pending.is_empty() && !self.reconcile {
+        let timeout = if self.pending.is_empty() {
             2000
         } else {
             250
@@ -88,6 +93,7 @@ impl Changes {
         let paused = engine.paused.load(Ordering::SeqCst);
         let wanted: Vec<_> = roots.iter().filter(|p| !paused && p.is_dir()).cloned().collect();
         if self.roots != wanted {
+            self.watch_failed = self.watcher.is_none();
             if let Some(watcher) = &mut self.watcher {
                 for old in &self.roots {
                     if !wanted.contains(old) {
@@ -96,16 +102,18 @@ impl Changes {
                 }
                 for root in &wanted {
                     if !self.roots.contains(root) && watcher.watch(root, RecursiveMode::Recursive).is_err() {
+                        self.watch_failed = true;
                         engine.push_warning(format!("Cannot watch {}", root.display()));
                     }
                 }
             }
+            let initial = self.roots.is_empty();
             self.roots = wanted;
-            // Reconcile changes made while the app was closed, even with a fresh disk cache.
-            self.reconcile = !paused && !roots.is_empty();
+            // The startup scan covers the initial watch registration.
+            self.reconcile = !initial && !paused && !roots.is_empty();
         }
         for path in self.rx.try_iter().take(1024) {
-            if self.pending.len() < 1024 {
+            if self.pending.len() < 8192 {
                 self.pending.insert(path);
             } else {
                 self.reconcile = true;
@@ -125,19 +133,16 @@ impl Changes {
             self.pending.extend(self.replay.drain());
         } else {
             for path in &self.pending {
-                if self.replay.len() >= 512 {
+                if self.replay.len() >= 8192 {
                     self.reconcile = true;
                     break;
                 }
                 self.replay.insert(path.clone());
             }
         }
-        if self.pending.len() > 512 {
-            self.reconcile = true;
-            self.pending.clear();
-        }
         let excluded = engine.settings_snapshot().indexing.excluded_paths;
         let mut changed = false;
+        let mut deleted_dirs = Vec::new();
         for path in self.pending.drain() {
             let Some(root) = self.roots.iter().find(|root| path.starts_with(root)) else {
                 continue;
@@ -147,10 +152,6 @@ impl Changes {
             }
             let full = ps_index::normalize_root(&path);
             let meta = std::fs::symlink_metadata(&path);
-            let was_folder = engine.index.read().unwrap().is_indexed_folder(&full);
-            if was_folder {
-                self.reconcile = true;
-            }
             match meta {
                 Ok(m) if m.is_dir() || m.is_file() => {
                     let dir = m.is_dir();
@@ -174,7 +175,6 @@ impl Changes {
                     changed = true;
                     // A moved-in tree may produce only one notification for its root.
                     if dir
-                        && !self.reconcile
                         && std::fs::read_dir(&path).is_ok_and(|mut d| d.next().is_some())
                     {
                         let junk = [];
@@ -197,24 +197,34 @@ impl Changes {
                     }
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    changed |= engine.index.write().unwrap().remove_path(&full);
+                    let mut index = engine.index.write().unwrap();
+                    if index.is_indexed_folder(&full) { deleted_dirs.push(full.clone()); }
+                    changed |= index.remove_path(&full);
                 }
-                _ => self.reconcile = true,
+                _ => continue,
             }
+        }
+        if !deleted_dirs.is_empty() {
+            changed |= engine.index.write().unwrap().remove_descendants(&deleted_dirs);
         }
         if changed {
             engine.sync_filename_entries();
             engine.last_updated.store(now_ms(), Ordering::SeqCst);
         }
-        if self.reconcile && scan_guard.is_some()
-            && self.last_scan.elapsed() >= Duration::from_secs(3)
-            && self.worker.as_ref().map_or(true, |worker| worker.is_finished())
+        if self.worker.as_ref().is_some_and(|w| w.is_finished()) {
+            let _ = self.worker.take().unwrap().join();
+            self.last_scan = Instant::now();
+        }
+        if (self.reconcile || self.watch_failed) && scan_guard.is_some() && !engine.background_running()
+            && self.last_scan.elapsed() >= Duration::from_secs(900)
+            && self.worker.is_none()
         {
             let engine = Arc::clone(engine);
             self.worker = std::thread::Builder::new().name("ps-reconcile".into()).spawn(move || {
                 ps_windows::lower_thread_priority();
                 if !engine.shutdown.load(Ordering::SeqCst) {
                     scan_into_index(&engine, &roots, false);
+                    if !engine.shutdown.load(Ordering::SeqCst) { engine.save_index(); }
                 }
             }).ok();
             self.reconcile = self.worker.is_none();
@@ -342,6 +352,19 @@ mod tests {
         let ignored = folder.join("node_modules").join("ignored.txt");
         assert!(!allowed(&root, &ignored, &[]));
         assert!(!allowed(&root, &file, &[folder.display().to_string()]));
+        assert!(changes.worker.is_none());
+        changes.overflow.store(true, Ordering::Release);
+        changes.poll(&engine);
+        assert!(changes.reconcile);
+        assert!(changes.worker.is_none(), "overflow must respect cooldown");
+        std::fs::write(&file, "missed while queue overflowed").unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        while changes.rx.try_recv().is_ok() {}
+        assert!(!exists(&file));
+        changes.last_scan = Instant::now() - Duration::from_secs(901);
+        changes.poll(&engine);
+        changes.worker.take().unwrap().join().unwrap();
+        assert!(exists(&file));
         drop(changes);
         drop(engine);
         std::fs::remove_dir_all(base).unwrap();

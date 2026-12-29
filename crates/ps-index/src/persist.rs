@@ -321,7 +321,7 @@ impl FilenameIndex {
             dir_blooms.push(r.u64()?);
         }
 
-        let mut entries: Vec<EntryRec> = Vec::with_capacity(entry_count as usize);
+        let mut entries: crate::Store<EntryRec> = crate::Store::with_capacity(entry_count as usize);
         for _ in 0..entry_count {
             let name_off = r.u32()?;
             let name_len = r.u16()?;
@@ -353,7 +353,7 @@ impl FilenameIndex {
             });
         }
 
-        let mut blooms: Vec<u64> = Vec::with_capacity(entry_count as usize);
+        let mut blooms: crate::Store<u64> = crate::Store::with_capacity(entry_count as usize);
         for _ in 0..entry_count {
             blooms.push(r.u64()?);
         }
@@ -374,8 +374,13 @@ impl FilenameIndex {
             }
         }
 
-        let mut arena = vec![0u8; arena_len as usize];
-        r.bytes(&mut arena)?;
+        let mut arena = crate::Store::with_capacity(arena_len as usize);
+        let mut block = vec![0u8; 256 * 1024];
+        while arena.len() < arena_len as usize {
+            let n = block.len().min(arena_len as usize - arena.len());
+            r.bytes(&mut block[..n])?;
+            arena.extend_from_slice(&block[..n]);
+        }
 
         let computed = r.hash;
         let stored = r.raw_u64()?;
@@ -396,7 +401,7 @@ impl FilenameIndex {
                 return Err(corrupt("dir path not utf-8"));
             }
         }
-        for e in &entries {
+        for e in entries.iter() {
             let start = e.name_off as usize;
             let end = start + e.name_len as usize;
             if std::str::from_utf8(&arena[start..end]).is_err() {

@@ -172,7 +172,6 @@ struct RawDir {
 }
 
 struct DirRead {
-    path: String,
     files: Vec<RawFile>,
     dirs: Vec<RawDir>,
     errors: usize,
@@ -203,7 +202,6 @@ fn is_reparse(_meta: &std::fs::Metadata) -> bool {
 fn read_one_dir(path: &str, excl: &Exclusions) -> Result<DirRead, ()> {
     let rd = std::fs::read_dir(path).map_err(|_| ())?;
     let mut out = DirRead {
-        path: path.to_string(),
         files: Vec::new(),
         dirs: Vec::new(),
         errors: 0,
@@ -215,7 +213,7 @@ fn read_one_dir(path: &str, excl: &Exclusions) -> Result<DirRead, ()> {
         };
         let name_os = entry.file_name();
         let name = name_os.to_string_lossy().into_owned();
-        if name.is_empty() {
+        if name.is_empty() || (name.starts_with("photon-") && name.ends_with(".psmap")) {
             continue;
         }
         let Ok(file_type) = entry.file_type() else {
@@ -319,25 +317,25 @@ pub fn scan(options: ScanOptions<'_>) -> (FilenameIndex, ScanStats) {
                 continue;
             }
         }
-        builder.intern_dir(&root_str);
+        let root_id = builder.append_dir(&root_str);
         builder.roots.push(root_str.clone());
         let mut root_count = 0u64;
-        let mut frontier: Vec<String> = vec![root_str];
+        let mut frontier: Vec<_> = vec![(root_str,root_id)];
         while !frontier.is_empty() {
             if (options.cancelled)() {
                 cancelled = true;
                 break;
             }
-            let mut next: Vec<String> = Vec::new();
+            let mut next: Vec<(String, u32)> = Vec::new();
             for chunk in frontier.chunks(128) {
                 let results: Vec<Result<DirRead, ()>> = walk_pool.install(|| {
                     chunk
                         .par_iter()
-                        .map(|dir| read_one_dir(dir, &excl))
+                        .map(|(dir,_)| read_one_dir(dir, &excl))
                         .collect()
                 });
 
-                for result in results {
+                for (result, &(_,parent_id)) in results.into_iter().zip(chunk) {
                     let dr = match result {
                         Ok(dr) => dr,
                         Err(()) => {
@@ -345,22 +343,22 @@ pub fn scan(options: ScanOptions<'_>) -> (FilenameIndex, ScanStats) {
                             continue;
                         }
                     };
-                    let parent_id = builder.intern_dir(&dr.path);
+
                     errors += dr.errors;
                     for f in dr.files {
                         builder.push_entry(parent_id, &f.name, EntryKind::File, f.size, f.modified);
                         root_count += 1;
                     }
                     for d in dr.dirs {
-                        let _child_id = builder.intern_dir(&d.path);
+                        let child_id = builder.append_dir(&d.path);
                         builder.push_entry(parent_id, &d.name, EntryKind::Folder, 0, d.modified);
                         root_count += 1;
-                        next.push(d.path);
+                        next.push((d.path,child_id));
                     }
                 }
             }
             next.sort_unstable();
-            next.dedup();
+            next.dedup_by(|a,b| a.0==b.0);
             frontier = next;
             (options.progress)(builder.len());
             if let Some(max) = options.max_entries {
@@ -420,6 +418,25 @@ pub fn walk_paths(root: &Path) -> Vec<PathBuf> {
 mod tests {
     use super::*;
     use crate::testutil::TempTree;
+
+    #[test]
+    fn removing_tree_preserves_sibling_prefix() {
+        let tree = TempTree::new("subtree");
+        tree.file("book/new/sub.txt", "a");
+        tree.file("book/one.txt", "b");
+        tree.file("books/two.txt", "c");
+        let roots = vec![tree.root.clone()];
+        let (mut index, _) = scan(ScanOptions {
+            roots: &roots, excluded: &[], junk_dirs: &[], max_entries: None,
+            cancelled: &|| false, progress: &mut |_| {},
+        });
+        let path = normalize_root(&tree.root.join("book"));
+        assert!(index.remove_path(&path));
+        assert!(index.remove_descendants(&[path]));
+        assert!(index.search("one.txt", 8).iter().all(|h|index.entry_name(h.entry_index)!="one.txt"));
+        assert_eq!(index.len(), 2);
+        assert_eq!(index.entry_name(index.search("two.txt", 1)[0].entry_index), "two.txt");
+    }
 
     #[test]
     fn scan_finds_files_and_folders_and_skips_junk() {
