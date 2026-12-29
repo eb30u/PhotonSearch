@@ -1899,6 +1899,7 @@ fn save_app_cache(data_dir: &Path, apps: &[ps_sources::AppEntry]) {
 fn refresh_loop(engine: std::sync::Weak<Engine>) {
     ps_windows::lower_thread_priority();
     let mut last_refresh = Instant::now();
+    let mut periodic: Option<std::thread::JoinHandle<()>> = None;
     let mut changes = live::Changes::new();
     loop {
         changes.wait();
@@ -1918,25 +1919,30 @@ fn refresh_loop(engine: std::sync::Weak<Engine>) {
             continue;
         }
         last_refresh = Instant::now();
-        let roots = engine.configured_roots();
-        if !roots.is_empty() {
-            scan_into_index(&engine, &roots, false);
-            if !engine.shutdown.load(Ordering::SeqCst) {
-                engine.save_index();
+        // App enumeration and disk scans must never block filesystem callbacks.
+        if periodic.as_ref().is_some_and(|h| !h.is_finished()) { continue; }
+        periodic = std::thread::Builder::new().name("ps-periodic".into()).spawn(move || {
+            ps_windows::lower_thread_priority();
+            let roots = engine.configured_roots();
+            if !roots.is_empty() {
+                scan_into_index(&engine, &roots, false);
+                if !engine.shutdown.load(Ordering::SeqCst) {
+                    engine.save_index();
+                }
             }
-        }
-        let (apps, _) = ps_sources::apps::scan();
-        if !apps.is_empty() {
-            save_app_cache(&engine.config.data_dir, &apps);
-            if let Ok(mut sources) = engine.sources.write() {
-                sources.apps = apps;
+            let (apps, _) = ps_sources::apps::scan();
+            if !apps.is_empty() {
+                save_app_cache(&engine.config.data_dir, &apps);
+                if let Ok(mut sources) = engine.sources.write() {
+                    sources.apps = apps;
+                }
             }
-        }
-        let settings = engine.settings_snapshot();
-        if settings.privacy.browser_history {
-            let (browser, _) = ps_sources::browser::scan_configured(&settings.privacy);
-            engine.set_browser(browser);
-        }
+            let settings = engine.settings_snapshot();
+            if settings.privacy.browser_history {
+                let (browser, _) = ps_sources::browser::scan_configured(&settings.privacy);
+                engine.set_browser(browser);
+            }
+        }).ok();
     }
 }
 

@@ -13,6 +13,8 @@ pub(super) struct Changes {
     overflow: Arc<AtomicBool>,
     reconcile: bool,
     last_scan: Instant,
+    replay: HashSet<PathBuf>,
+    worker: Option<std::thread::JoinHandle<()>>,
     first: bool,
 }
 
@@ -55,6 +57,8 @@ impl Changes {
             overflow,
             reconcile: false,
             last_scan: Instant::now(),
+            replay: HashSet::new(),
+            worker: None,
             first: true,
         }
     }
@@ -110,14 +114,24 @@ impl Changes {
         self.reconcile |= self.overflow.swap(false, Ordering::AcqRel);
         if paused || roots.is_empty() {
             self.pending.clear();
+            self.replay.clear();
             self.reconcile = false;
             return;
         }
-        // App discovery can take a long time. Only a filename scan can
-        // overwrite updates. Keep events queued while that scan is active.
-        let Ok(scan_guard) = engine.filename_scan.try_lock() else {
-            return;
-        };
+        // Publish immediately even during a scan. Re-stat those paths after
+        // the snapshot swap so an older view cannot erase a fresh change.
+        let scan_guard = engine.filename_scan.try_lock().ok();
+        if scan_guard.is_some() {
+            self.pending.extend(self.replay.drain());
+        } else {
+            for path in &self.pending {
+                if self.replay.len() >= 512 {
+                    self.reconcile = true;
+                    break;
+                }
+                self.replay.insert(path.clone());
+            }
+        }
         if self.pending.len() > 512 {
             self.reconcile = true;
             self.pending.clear();
@@ -192,10 +206,18 @@ impl Changes {
             engine.sync_filename_entries();
             engine.last_updated.store(now_ms(), Ordering::SeqCst);
         }
-        drop(scan_guard);
-        if self.reconcile && self.last_scan.elapsed() >= Duration::from_secs(3) {
-            self.reconcile = false;
-            scan_into_index(engine, &roots, false);
+        if self.reconcile && scan_guard.is_some()
+            && self.last_scan.elapsed() >= Duration::from_secs(3)
+            && self.worker.as_ref().map_or(true, |worker| worker.is_finished())
+        {
+            let engine = Arc::clone(engine);
+            self.worker = std::thread::Builder::new().name("ps-reconcile".into()).spawn(move || {
+                ps_windows::lower_thread_priority();
+                if !engine.shutdown.load(Ordering::SeqCst) {
+                    scan_into_index(&engine, &roots, false);
+                }
+            }).ok();
+            self.reconcile = self.worker.is_none();
             self.last_scan = Instant::now();
         }
     }
@@ -289,6 +311,9 @@ mod tests {
             }
             panic!("watcher did not update {:?}", p);
         };
+        // Neither create nor rename may wait for a full scan. Simulate
+        // a stale snapshot swapping in, then verify the change is replayed.
+        let scan = engine.filename_scan.lock().unwrap();
         std::fs::create_dir(&folder).unwrap();
         wait(&folder, true);
         std::fs::write(&file, "new").unwrap();
@@ -296,6 +321,9 @@ mod tests {
         std::fs::rename(&file, &renamed).unwrap();
         wait(&renamed, true);
         assert!(!exists(&file));
+        assert!(engine.index.write().unwrap().remove_path(&ps_index::normalize_root(&renamed)));
+        drop(scan);
+        wait(&renamed, true);
         std::fs::remove_file(&renamed).unwrap();
         wait(&renamed, false);
         assert!(engine
