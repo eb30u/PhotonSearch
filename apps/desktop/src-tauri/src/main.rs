@@ -564,6 +564,11 @@ fn confirm_native_action(state: tauri::State<'_, AppState>, command: NativeComma
 }
 
 #[tauri::command]
+fn index_revision(state: tauri::State<'_, AppState>) -> i64 {
+    state.engine.index_revision()
+}
+
+#[tauri::command]
 async fn get_status(state: tauri::State<'_, AppState>) -> Result<EngineStatus, String> {
     let engine = state.engine.clone();
     tauri::async_runtime::spawn_blocking(move || engine.status())
@@ -1155,9 +1160,32 @@ fn os_user_name() -> Option<String> {
 }
 
 
+fn seed_default_roots(s: &mut Settings) {
+    if !s.indexing.roots.is_empty() { return; }
+    let Some(home) = std::env::var_os("USERPROFILE").map(PathBuf::from) else { return };
+    for name in ["Desktop", "Documents", "Downloads", "Pictures"] {
+        let dir = home.join(name);
+        if dir.is_dir() {
+            s.indexing.roots.push(ps_ipc::RootConfig {
+                path: dir.display().to_string(), enabled: true, mode: ps_ipc::RootMode::NamesOnly
+            });
+        }
+    }
+}
+
 fn seed_island(data: &std::path::Path) -> anyhow::Result<()> {
     let target = data.join("settings.json");
-    if target.exists() || std::env::var_os("PROTONSEARCH_DATA_DIR").is_some() { return Ok(()); }
+    if std::env::var_os("PROTONSEARCH_DATA_DIR").is_some() { return Ok(()); }
+    if target.exists() {
+        if data.join("default-roots-v1").exists() { return Ok(()); }
+        let Ok(mut existing) = serde_json::from_slice::<Settings>(&std::fs::read(&target)?) else { return Ok(()) };
+        if existing.indexing.roots.is_empty() {
+            seed_default_roots(&mut existing);
+            ps_core::settings::save(&target, &existing)?;
+        }
+        let _ = std::fs::write(data.join("default-roots-v1"), b"1");
+        return Ok(());
+    }
     let Some(base) = std::env::var_os("APPDATA") else { return Ok(()); };
     let source = PathBuf::from(base).join("ProtonSearch/v2/settings.json");
 
@@ -1176,6 +1204,7 @@ fn seed_island(data: &std::path::Path) -> anyhow::Result<()> {
     s.launcher.island.enabled=true;
     s.launcher.primary_mode=LauncherMode::DynamicIsland;
     s.indexing = old.indexing;
+    seed_default_roots(&mut s);
     s.privacy = old.privacy;
     s.hotkey = "Alt+Space".into();
     s.note_hotkey.clear();
@@ -1183,6 +1212,7 @@ fn seed_island(data: &std::path::Path) -> anyhow::Result<()> {
     s.onboarding_complete = true;
     s.legacy_migrated = true;
     s.enforce_lite();
+    let _ = std::fs::write(data.join("default-roots-v1"), b"1");
     ps_core::settings::save(&target, &s)
 }
 
@@ -1260,6 +1290,29 @@ fn main() {
                     toggle_primary_launcher(&h);
                     pause(3000);
                     if let Some(w)=h.get_webview_window(ISLAND_LABEL) {
+                        if std::env::args().any(|a| a=="--verify-live") {
+                            let base=std::path::PathBuf::from(std::env::var_os("PROTONSEARCH_DATA_DIR").unwrap());
+                            let literal=serde_json::to_string(&format!("\"{}\"",base.join("مسیر نمونه.txt").display())).unwrap();
+                            let script = r#"(()=>{
+                                const input=document.querySelector('.island-search input');
+                                const type=q=>{
+                                    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,q);
+                                    input.dispatchEvent(new Event('input',{bubbles:true}));
+                                };
+                                const verify=(tag,title)=>window.__TAURI_INTERNALS__.invoke('perf_mark',{
+                                    label:tag+'-'+[...document.querySelectorAll('.island-result-row .filename')].some(x=>x.title===title),epochMs:Date.now()});
+                                type('PhotonLiveCheck');
+                                setTimeout(()=>verify('before','PhotonLiveCheck.txt'),550);
+                                setTimeout(()=>verify('live-file','PhotonLiveCheck.txt'),3750);
+                                setTimeout(()=>verify('live-folder','PhotonLiveCheckFolder'),3800);
+                                setTimeout(()=>type(__LITERAL__),4100);
+                                setTimeout(()=>verify('direct-path','مسیر نمونه.txt'),5300);
+                            })()"#.replace("__LITERAL__", &literal);
+                            let _ = w.eval(&script);
+                            pause(6500);
+                            dismiss_island(&w);
+                            return;
+                        }
                         let _=w.eval(r#"(()=>{
                             const mark=label=>window.__TAURI_INTERNALS__.invoke('perf_mark',{label,epochMs:Date.now()});
                             const check=()=>mark('heap-'+Math.round(performance.memory.usedJSHeapSize/1048576)+'-focus-'+(document.activeElement?.tagName)+'-card-'+document.querySelector('.island-card-slot')?.dataset.card+'-dots-'+document.querySelectorAll('.island-dot-button').length+'-rows-'+document.querySelectorAll('[role=option]').length);
@@ -1305,6 +1358,7 @@ fn main() {
             open_result,
             confirm_native_action,
             get_status,
+            index_revision,
             get_settings,
             update_settings,
             get_activity,

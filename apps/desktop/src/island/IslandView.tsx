@@ -8,7 +8,7 @@ import type { TodoItem } from "../lib/todoStore";
 import { onPai } from "../app/paiActions";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { api } from "../bridge/api";
+import { api, isTauriRuntime } from "../bridge/api";
 import type { IslandCardId, SearchResult, SearchScope } from "../bridge/types";
 import { SearchCard, UnsupportedCard } from "./IslandCards";
 import { MediaCard } from "./cards/MediaCard";
@@ -141,11 +141,31 @@ export default function IslandView() {
   const typedAtRef = useRef(0);
   const hideRef = useRef<() => void>(() => undefined);
 
+  const [indexRevision, setIndexRevision] = useState(0);
+  const liveSearch = bootstrap.ready && activeCard === "search" && visibility === "shown" && !!query.trim();
+  useEffect(() => {
+    if (!liveSearch || !isTauriRuntime()) return;
+    let disposed = false;
+    let timer: number | undefined;
+    let last: number | undefined;
+    const check = async () => {
+      try {
+        const { invoke } = await import("@tauri-apps/api/core");
+        const revision = await invoke<number>("index_revision");
+        if (!disposed && last !== undefined && revision !== last) setIndexRevision(revision);
+        last = revision;
+      } catch { /* A stopped bridge will be available on next launch. */ }
+      if (!disposed) timer = window.setTimeout(check, 700);
+    };
+    void check();
+    return () => { disposed = true; window.clearTimeout(timer); };
+  }, [liveSearch]);
+
   const searchState = useIslandSearch(
     scope,
     query,
     bootstrap.ready && activeCard === "search" && visibility !== "hidden",
-    0,
+    indexRevision,
     true,
   );
 

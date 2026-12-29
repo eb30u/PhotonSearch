@@ -19,6 +19,12 @@ Download **PhotonSearch-Setup-x64.exe** and run it. If you are using the portabl
 
 Requires Microsoft Edge WebView2 Runtime. This installer is unsigned and Windows may show a warning. Use the accompanying SHA256SUMS.txt to verify the download. Version 1.0.1 packages the 1.0.0 launcher with a per-user installer.
 
+## Finding files and folders
+
+Paste a local drive path directly, including a quoted path from Explorer. A path can be outside the indexed folders. Exclusions still apply. Network shares, mapped network drives and reparse points are skipped by direct lookup.
+
+Name searches watch enabled folders recursively. A new profile without existing roots starts with Desktop, Documents, Downloads and Pictures when present. To change the list, close PhotonSearch and edit `indexing.roots` in `%APPDATA%\ProtonSearchIsland\v2\settings.json`. Use F5 to request a full refresh.
+
 ## Windows build
 
 Install Rust stable for MSVC, Visual Studio 2022 C++ Build Tools, the Windows SDK, Node.js 24 and WebView2. From PowerShell at the repository root, run the following commands.

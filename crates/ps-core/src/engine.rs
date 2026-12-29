@@ -22,7 +22,10 @@ use crate::rank::{
     CATEGORY_WEB, CLASS_FALLBACK,
 };
 
+#[cfg(windows)]
+mod direct_path;
 mod preview;
+mod live;
 
 pub const INDEX_FILE: &str = "filename-index.bin";
 const DB_FILE: &str = "index.db";
@@ -116,6 +119,7 @@ pub struct Engine {
     paused: AtomicBool,
     shutdown: AtomicBool,
     force_rescan: AtomicBool,
+    filename_scan: Mutex<()>,
     /// Progress of the current phase (reset by set_phase; total 0 = unknown).
     phase_done: AtomicU64,
     phase_total: AtomicU64,
@@ -214,6 +218,7 @@ impl Engine {
         let needs_work = legacy_pending || (settings.onboarding_complete && has_roots);
         let initial_state = if needs_work { STATE_STARTING } else { STATE_READY };
 
+        let start_paused = settings.indexing.paused;
         let this = Self {
             config,
             settings: RwLock::new(settings),
@@ -233,9 +238,10 @@ impl Engine {
             last_updated: AtomicI64::new(0),
             warnings: Mutex::new(warnings),
             background: Mutex::new(None),
-            paused: AtomicBool::new(false),
+            paused: AtomicBool::new(start_paused),
             shutdown: AtomicBool::new(false),
             force_rescan: AtomicBool::new(false),
+            filename_scan: Mutex::new(()),
             phase_done: AtomicU64::new(0),
             phase_total: AtomicU64::new(0),
             legacy_summary: Mutex::new(None),
@@ -319,6 +325,15 @@ impl Engine {
         let limit = req.limit.clamp(5, 100);
         let settings = self.settings_snapshot();
         let (prefix_scope, query_text) = effective_query(&req.query, req.scope);
+        // A pasted path is a literal, even when its name contains query syntax.
+        // Never offer local paths to the web-search fallback.
+        #[cfg(windows)]
+        if let Some(path) = direct_path::literal(&query_text) {
+            let scope = if req.scope == SearchScope::All { prefix_scope } else { req.scope };
+            let results: Vec<_> = direct_path::lookup(path, scope, &req.filters, &settings).into_iter().collect();
+            self.remember_results(&results);
+            return self.response(req, query_text, results, Vec::new(), started, &settings);
+        }
         // Natural-language imperative prefixes ("open chrome", "launch ...")
         // are stripped for app/file/source matching. A query that is only a
         // verb is left untouched so literal searches keep working.
@@ -1116,6 +1131,10 @@ impl Engine {
 
     // -- status / settings -------------------------------------------------
 
+    pub fn index_revision(&self) -> i64 {
+        self.last_updated.load(Ordering::Relaxed)
+    }
+
     pub fn status(&self) -> EngineStatus {
         let settings = self.settings_snapshot();
         let phase = self.phase.lock().map(|p| p.clone()).unwrap_or_default();
@@ -1880,8 +1899,9 @@ fn save_app_cache(data_dir: &Path, apps: &[ps_sources::AppEntry]) {
 fn refresh_loop(engine: std::sync::Weak<Engine>) {
     ps_windows::lower_thread_priority();
     let mut last_refresh = Instant::now();
+    let mut changes = live::Changes::new();
     loop {
-        std::thread::sleep(std::time::Duration::from_secs(5));
+        changes.wait();
         let Some(engine) = engine.upgrade() else {
             return;
         };
@@ -1889,6 +1909,7 @@ fn refresh_loop(engine: std::sync::Weak<Engine>) {
             engine.refresher_started.store(false, Ordering::SeqCst);
             return;
         }
+        changes.poll(&engine);
         if (last_refresh.elapsed().as_millis() as i64) < REFRESH_INTERVAL_MS
             || engine.paused.load(Ordering::SeqCst)
             || engine.background_running()
@@ -1924,6 +1945,7 @@ fn refresh_loop(engine: std::sync::Weak<Engine>) {
 /// periodic refresh keeps the shown count steady.
 /// A scan cut short by shutdown never replaces the live index.
 fn scan_into_index(engine: &Arc<Engine>, roots: &[PathBuf], report_progress: bool) {
+    let _scan_guard = engine.filename_scan.lock().unwrap_or_else(|e| e.into_inner());
     let settings = engine.settings_snapshot();
     let excluded = settings.indexing.excluded_paths.clone();
     let junk: Vec<String> = Vec::new();
@@ -1952,6 +1974,7 @@ fn scan_into_index(engine: &Arc<Engine>, roots: &[PathBuf], report_progress: boo
         engine.push_warning(format!("{} directories or files could not be read", stats.errors));
     }
     *engine.index.write().unwrap() = index;
+    engine.last_updated.store(now_ms(), Ordering::SeqCst);
     engine.sync_filename_entries();
 }
 
@@ -2513,13 +2536,22 @@ fn file_result(
     settings: &Settings,
 ) -> Option<(SearchResult, u8)> {
     let position = hit.entry_index;
-    if position >= index.len() {
+    if !index.is_live(position) {
         return None;
     }
-    let path = index.entry_path(position).into_owned();
-    let name = index.entry_name(position).to_string();
-    let kind = index.entry_kind(position);
-    let ext = index.entry_ext(position).to_string();
+    let entry = ps_index::IndexEntry {
+        path: index.entry_path(position).into_owned(),
+        name: index.entry_name(position).to_string(),
+        kind: index.entry_kind(position),
+        ext: index.entry_ext(position).to_string(),
+        size: index.entry_size(position),
+        modified: index.entry_modified(position),
+    };
+    Some(file_row(entry, hit, settings))
+}
+
+fn file_row(entry: ps_index::IndexEntry, hit: &ps_index::FileHit, settings: &Settings) -> (SearchResult, u8) {
+    let ps_index::IndexEntry { path, name, ext, kind, size, modified } = entry;
     let is_folder = kind == EntryKind::Folder;
     let result_kind = if is_folder {
         SourceKind::Folder
@@ -2564,7 +2596,7 @@ fn file_result(
     // tier so exact/prefix filename matches really are tier 0.
     let scaled_score = hit.score * 1000.0;
     let tier = if scaled_score >= 900.0 { 0 } else { 1 };
-    Some((
+    (
         SearchResult {
             id: format!("file:{}", path.to_lowercase()),
             kind: result_kind,
@@ -2585,9 +2617,9 @@ fn file_result(
                 size: if is_folder {
                     None
                 } else {
-                    Some(index.entry_size(position))
+                    Some(size)
                 },
-                modified: Some(index.entry_modified(position)),
+                modified: Some(modified),
                 ..ResultMeta::default()
             },
             action: ActionSpec::OpenPath {
@@ -2598,7 +2630,7 @@ fn file_result(
             actions,
         },
         tier,
-    ))
+    )
 }
 
 fn app_result(app: &ps_sources::AppEntry) -> SearchResult {

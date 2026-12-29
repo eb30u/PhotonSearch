@@ -518,7 +518,7 @@ impl FilenameIndex {
     }
 
     #[inline]
-    pub(crate) fn is_live(&self, i: usize) -> bool {
+    pub fn is_live(&self, i: usize) -> bool {
         self.entries
             .get(i)
             .map(|r| r.kind != KIND_TOMBSTONE)
@@ -602,7 +602,12 @@ impl FilenameIndex {
         Cow::Owned(out)
     }
 
-    /// Metadata for one indexed path without materializing the full entry list.
+    /// Check a removed directory before scheduling a subtree refresh.
+    pub fn is_indexed_folder(&self, path: &str) -> bool {
+        self.find_by_name_and_path(&file_name(path).to_lowercase(), path)
+            .is_some_and(|i| self.entry_kind(i) == EntryKind::Folder)
+    }
+
     pub fn metadata_for_path(&self, path: &str) -> Option<(u64, i64)> {
         let lower_name = file_name(path).to_lowercase();
         let index = self.find_by_name_and_path(&lower_name, path)?;

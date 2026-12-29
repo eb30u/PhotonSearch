@@ -224,6 +224,8 @@ export async function pluginContextForPai(prompt: string): Promise<string> {
 
 /** The engine's search with plugin results on top (all-scope searches only). */
 export async function searchWithPlugins(req: SearchRequest): Promise<SearchResponse> {
+  // A pasted filesystem path belongs only to the native file lookup.
+  if (/^\s*(?:(?:files?|folders?):\s*)?["']?(?:[a-z]:[\\/]|[\\/]{2})/i.test(req.query)) return api.search(req);
   const [response, extra] = await Promise.all([
     api.search(req),
     req.scope === "all" || req.scope === undefined ? searchPlugins(req.query) : Promise.resolve([]),
