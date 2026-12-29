@@ -5,7 +5,7 @@ ManifestDPIAware true
 !include "LogicLib.nsh"
 !include "x64.nsh"
 !define APP "PhotonSearch"
-!define VER "1.0.4"
+!define VER "1.0.5"
 !define RUNKEY "Software\Microsoft\Windows\CurrentVersion\Run"
 !define ARP "Software\Microsoft\Windows\CurrentVersion\Uninstall\PhotonSearch"
 !define MUI_ICON "..\Mono.ico"
@@ -14,15 +14,15 @@ Name "${APP}"
 OutFile "${OUTPUT}"
 InstallDir "$LOCALAPPDATA\Programs\PhotonSearch"
 SetCompressor /SOLID lzma
-VIProductVersion "1.0.4.0"
+VIProductVersion "1.0.5.0"
 VIAddVersionKey "ProductName" "${APP}"
 VIAddVersionKey "FileDescription" "PhotonSearch Setup"
 VIAddVersionKey "FileVersion" "${VER}"
 VIAddVersionKey "LegalCopyright" "PhotonSearch contributors and Pranshul Soni (MIT)"
-!define MUI_WELCOMEPAGE_TEXT "Install PhotonSearch for your Windows account. It will start in the background after setup and each time you sign in.$\r$\n$\r$\nPress Alt + Space to open it. Microsoft Edge WebView2 Runtime is required."
+!define MUI_WELCOMEPAGE_TEXT "Install PhotonSearch for your Windows account. It will start in the background after setup and each time you sign in.$\r$\n$\r$\nBy default, PhotonSearch indexes file and folder names on all accessible local drives, including removable media. Press Alt + Space to open it. Microsoft Edge WebView2 Runtime is required."
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
-!define MUI_FINISHPAGE_TEXT "PhotonSearch runs in the background. Press Alt + Space to open it. If the shortcut is busy, close the other launcher and open PhotonSearch from Start."
+!define MUI_FINISHPAGE_TEXT "PhotonSearch runs in the background. By default, PhotonSearch indexes file and folder names on all accessible local drives, including removable media. Press Alt + Space to open it. If the shortcut is busy, close the other launcher and open PhotonSearch from Start."
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES

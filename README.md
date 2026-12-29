@@ -23,7 +23,7 @@ Requires Microsoft Edge WebView2 Runtime. This installer is unsigned and Windows
 
 Paste a local drive path directly, including a quoted path from Explorer. A path can be outside the indexed folders. Exclusions still apply. Network shares, mapped network drives and reparse points are skipped by direct lookup.
 
-Name searches watch enabled folders recursively. A new profile without existing roots starts with Desktop, Documents, Downloads and Pictures when present. To change the list, close PhotonSearch and edit `indexing.roots` in `%APPDATA%\ProtonSearchIsland\v2\settings.json`. Use F5 to request a full refresh.
+Name searches watch enabled folders recursively. New installations index names and paths across all accessible local drive letters, including mounted removable media. Network drives, reparse points, excluded folders and inaccessible paths are skipped. The first scan may take time and use more memory on large drives. Restart PhotonSearch after attaching or removing a drive to refresh the automatic list. Upgrades migrate the previous default folders and preserve custom lists. To change the list, close PhotonSearch and edit `indexing.roots` in `%APPDATA%\ProtonSearchIsland\v2\settings.json`. Use F5 to request a full refresh.
 
 ## Windows build
 

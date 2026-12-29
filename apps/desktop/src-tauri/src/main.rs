@@ -1160,30 +1160,18 @@ fn os_user_name() -> Option<String> {
 }
 
 
-fn seed_default_roots(s: &mut Settings) {
-    if !s.indexing.roots.is_empty() { return; }
-    let Some(home) = std::env::var_os("USERPROFILE").map(PathBuf::from) else { return };
-    for name in ["Desktop", "Documents", "Downloads", "Pictures"] {
-        let dir = home.join(name);
-        if dir.is_dir() {
-            s.indexing.roots.push(ps_ipc::RootConfig {
-                path: dir.display().to_string(), enabled: true, mode: ps_ipc::RootMode::NamesOnly
-            });
-        }
-    }
-}
+mod drive_defaults;
 
 fn seed_island(data: &std::path::Path) -> anyhow::Result<()> {
     let target = data.join("settings.json");
     if std::env::var_os("PROTONSEARCH_DATA_DIR").is_some() { return Ok(()); }
     if target.exists() {
-        if data.join("default-roots-v1").exists() { return Ok(()); }
         let Ok(mut existing) = serde_json::from_slice::<Settings>(&std::fs::read(&target)?) else { return Ok(()) };
-        if existing.indexing.roots.is_empty() {
-            seed_default_roots(&mut existing);
+        let before = existing.indexing.clone();
+        drive_defaults::configure(&mut existing, data, false)?;
+        if before.roots != existing.indexing.roots || before.excluded_paths != existing.indexing.excluded_paths {
             ps_core::settings::save(&target, &existing)?;
         }
-        let _ = std::fs::write(data.join("default-roots-v1"), b"1");
         return Ok(());
     }
     let Some(base) = std::env::var_os("APPDATA") else { return Ok(()); };
@@ -1204,7 +1192,7 @@ fn seed_island(data: &std::path::Path) -> anyhow::Result<()> {
     s.launcher.island.enabled=true;
     s.launcher.primary_mode=LauncherMode::DynamicIsland;
     s.indexing = old.indexing;
-    seed_default_roots(&mut s);
+    drive_defaults::configure(&mut s, data, true)?;
     s.privacy = old.privacy;
     s.hotkey = "Alt+Space".into();
     s.note_hotkey.clear();
@@ -1212,7 +1200,6 @@ fn seed_island(data: &std::path::Path) -> anyhow::Result<()> {
     s.onboarding_complete = true;
     s.legacy_migrated = true;
     s.enforce_lite();
-    let _ = std::fs::write(data.join("default-roots-v1"), b"1");
     ps_core::settings::save(&target, &s)
 }
 
