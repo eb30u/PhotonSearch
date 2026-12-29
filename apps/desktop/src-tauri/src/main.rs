@@ -1216,6 +1216,9 @@ fn seed_island(data: &std::path::Path) -> anyhow::Result<()> {
     ps_core::settings::save(&target, &s)
 }
 
+#[cfg(windows)]
+mod memory_guard;
+
 fn main() {
     if std::env::var_os("RAYON_NUM_THREADS").is_none() { std::env::set_var("RAYON_NUM_THREADS","3"); }
     let builder = tauri::Builder::default()
@@ -1244,6 +1247,8 @@ fn main() {
             };
             step("engine: opening");
             let data_dir = ps_core::paths::v2_data_dir();
+            #[cfg(windows)]
+            memory_guard::init(&data_dir, std::env::var_os("PROTONSEARCH_DATA_DIR").is_none());
             seed_island(&data_dir)?;
             plugins::seed_fresh_install(&data_dir);
             let config = engine_config(data_dir.clone());
