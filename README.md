@@ -8,9 +8,16 @@ Press **Alt + Space** to open the floating search bar. Type to find files, folde
 
 ## Download for Windows x64
 
-[Download PhotonSearch for Windows](https://github.com/eb30u/PhotonSearch/releases/latest/download/PhotonSearch-Windows-x64.exe) or [view the release notes and SHA-256 checksum](https://github.com/eb30u/PhotonSearch/releases/latest).
+[Download the PhotonSearch installer](https://github.com/eb30u/PhotonSearch/releases/latest/download/PhotonSearch-Setup-x64.exe) or [view the release notes and SHA-256 checksum](https://github.com/eb30u/PhotonSearch/releases/latest).
 
-Run the EXE directly with Microsoft Edge WebView2 Runtime installed. This build is unsigned. Close any other launcher using Alt + Space before starting PhotonSearch.
+Download **PhotonSearch-Setup-x64.exe** and run it. If you are using the portable edition, open it and press **Ctrl + Q** before installing.
+
+- Setup installs for your Windows account, adds a Start menu shortcut and launches PhotonSearch in the background.
+- PhotonSearch starts automatically when you sign in to Windows. Press **Alt + Space** to open it.
+- To disable automatic launch, go to Windows Settings → Apps → Startup.
+- To remove PhotonSearch, exit it with **Ctrl + Q** and use Installed apps. Notes, reminders and settings are preserved.
+
+Requires Microsoft Edge WebView2 Runtime. This installer is unsigned and Windows may show a warning. Use the accompanying SHA256SUMS.txt to verify the download. Version 1.0.1 packages the 1.0.0 launcher with a per-user installer.
 
 ## Windows build
 
@@ -26,9 +33,15 @@ cargo build --release --locked -p protonsearch-v2
 .\target\release\ProtonSearchIsland.exe --autostart
 ```
 
-The startup flag launches the app hidden. It does not register a Windows startup entry. Close any other launcher using Alt + Space first. Press **Ctrl + Q** while the island is visible to exit.
+When running from source, the startup flag launches the app hidden. Setup registers the Windows startup entry. Close any other launcher using Alt + Space first. Press **Ctrl + Q** while the island is visible to exit.
 
-[Build and configuration details](BUILD-ISLAND.md) cover the tested build settings and data locations. The executable and local profile keep their original Island names for compatibility. Use the desktop package above to build this edition. The inherited scripts and other workspace packages include tools for the upstream distribution.
+To package the compiled application with NSIS 3 Unicode, run this command from the repository root with makensis.exe on PATH.
+
+```powershell
+.\installer\build.ps1 -Payload .\target\release\ProtonSearchIsland.exe
+```
+
+[Build and configuration details](BUILD-ISLAND.md) cover the tested build settings and data locations. Setup installs PhotonSearch.exe. The source build target and local profile keep their Island names for compatibility. Use the desktop package above to build this edition. The inherited scripts and other workspace packages include tools for the upstream distribution.
 
 ## What changed
 
