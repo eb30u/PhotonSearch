@@ -1,0 +1,10 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Default capability for the ProtonSearch windows",
+  "windows": ["island"],
+  "permissions": [
+    "core:default",
+    "global-shortcut:default"
+  ]
+}

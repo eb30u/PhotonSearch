@@ -1,0 +1,124 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+dist/
+build/
+
+# HuggingFace model cache (large, re-downloadable)
+~/.cache/huggingface/
+
+# Rust
+target/
+
+# Compiled binary
+*.exe
+*.bin
+!assets/catalog.bin
+
+# Large model files (use model_int8.onnx instead)
+assets/model/model.onnx
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Env / secrets
+.env
+*.env.local
+
+# Dev scratch / debug files
+scratch/
+graphify-out/
+VISIBLE_RESULTS
+bytes.len()
+opensearch-os/bytes.len()
+*.db
+
+
+task.md
+
+# Voice debug log
+voice_log.txt
+HICON
+
+# Tray debug log (logging code removed; keep stale local copies out of git)
+tray_debug.log
+
+# External projects
+Flow.Launcher-dev/
+icons/preview-images/demo.mp4
+
+# Agent design scratch
+.agents/design/
+
+# Benchmark scratch: generated datasets, raw run outputs, OCR corpus (reproducible via ps-bench)
+.bench/
+# v2 frontend / tooling
+apps/desktop/node_modules/
+apps/desktop/dist/
+tools/visual-qa/node_modules/
+tools/visual-qa/artifacts/
+# v2 local test/dev data (sandbox cannot write AppData)
+.devdata/
+agent-sidecar/.venv/
+agent-sidecar/.venv2/
+agent-sidecar/.venv-nanobot/
+.agents/*.exe
+.agents/*.pdb
+.agents/*.log
+.agents/notes/
+.agents/*.txt
+
+# agent sidecar scratch
+.nanobot-install.log
+scripts/smoke_run.py
+# release artifacts (built locally, not source)
+dist-installer/
+.devdata-mig/
+.devdata-mig2/
+.omc/
+
+# local dev/test data (never commit)
+.devdata*/
+
+# local agent scratch (keep .agents/AGENTS.md tracked)
+.agents/*.ps1
+.agents/*.py
+.agents/*.log
+.agents/notes/
+
+# Verification WebView2 profiles are runtime artifacts
+docs/qa/**/webview2/
+# Verification portable data profiles (runtime artifacts)
+docs/qa/**/appdata/
+docs/qa/**/webview2/
+.recovery-*/
+
+node_modules/
+.agents/
+
+# Google OAuth client for Calendar (never commit)
+apps/desktop/src-tauri/oauth.local.json
+
+# Developer dashboard Supabase config (never commit)
+apps/dashboard/config.local.js
+
+# Local launcher data and test output
+*.db-wal
+*.db-shm
+*.sqlite*
+*.pdb
+*.log
+perf-marks.jsonl
+node_modules/
+.env.*

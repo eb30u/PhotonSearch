@@ -1,0 +1,10 @@
+{
+  "id": "calendar",
+  "name": "Calendar",
+  "version": "1.0.0",
+  "description": "A tear-off calendar in the island: pin notes to dates. Kept on this PC; no account needed.",
+  "author": "ProtonSearch",
+  "apiVersion": 1,
+  "nativeCard": "calendar",
+  "stage": "release"
+}

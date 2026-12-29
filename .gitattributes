@@ -1,0 +1,3 @@
+*.bin binary
+*.pdf binary
+plugin-store/packages/*.psplugin.json -text
