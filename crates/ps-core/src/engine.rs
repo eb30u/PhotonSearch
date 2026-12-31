@@ -104,6 +104,7 @@ pub struct Engine {
     config: EngineConfig,
     settings: RwLock<Settings>,
     index: RwLock<FilenameIndex>,
+    gaps: direct_path::Gaps,
     /// Content index handle. Arc so a query never holds the engine lock while
     /// the background indexer is extracting a document (task-42 p95).
     content: RwLock<Option<Arc<ps_content::ContentIndex>>>,
@@ -223,6 +224,7 @@ impl Engine {
             config,
             settings: RwLock::new(settings),
             index: RwLock::new(index),
+            gaps: Default::default(),
             content: RwLock::new(content.map(Arc::new)),
             db,
             // Last known app list: apps are searchable the moment the app
@@ -1965,6 +1967,7 @@ fn scan_into_index(engine: &Arc<Engine>, roots: &[PathBuf], report_progress: boo
     if stats.errors > 0 {
         engine.push_warning(format!("{} directories or files could not be read", stats.errors));
     }
+    engine.gaps.seed(stats.skipped);
     *engine.index.write().unwrap() = index;
     engine.last_updated.store(now_ms(), Ordering::SeqCst);
     engine.sync_filename_entries();

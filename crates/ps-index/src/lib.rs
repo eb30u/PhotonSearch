@@ -132,6 +132,7 @@ pub struct FileHit {
 
 #[derive(Debug, Clone, Default)]
 pub struct ScanStats {
+    pub skipped: Vec<std::path::PathBuf>,
     pub entries: usize,
     pub errors: usize,
     pub elapsed_ms: f32,
@@ -418,6 +419,7 @@ impl IndexBuilder {
         (
             index,
             ScanStats {
+                skipped: Vec::new(),
                 entries,
                 errors,
                 elapsed_ms: 0.0,

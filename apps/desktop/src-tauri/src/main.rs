@@ -579,8 +579,8 @@ async fn disk_search(
     let job = DISK_JOB.fetch_add(1, Ordering::SeqCst) + 1;
     tauri::async_runtime::spawn_blocking(move || {
         let cancelled = || DISK_JOB.load(Ordering::SeqCst) != job;
-        engine.disk_search(&query, scope, cancelled, |rows| !cancelled() && updates.send(rows).is_ok());
-    }).await.map_err(|e|e.to_string())
+        engine.disk_search(&query, scope, cancelled, |rows| !cancelled() && updates.send(rows).is_ok()).map_err(|e|e.to_string())
+    }).await.map_err(|e|e.to_string())?
 }
 
 #[tauri::command]

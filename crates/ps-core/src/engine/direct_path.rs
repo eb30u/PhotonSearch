@@ -206,8 +206,52 @@ mod tests {
     }
 }
 
-// User-requested search bypasses the filename snapshot. Never follow junctions
-// or open file contents. Publish the best matches progressively.
+use rusqlite::{params, Connection, OptionalExtension};
+use std::collections::HashSet;
+
+#[derive(Default)]
+pub(super) struct Gaps {
+    seeds: Mutex<Vec<PathBuf>>,
+    dirty: Mutex<HashSet<PathBuf>>,
+    db: Mutex<Option<Connection>>,
+    ready: AtomicBool,
+}
+
+impl Gaps {
+    pub(super) fn seed(&self, paths: Vec<PathBuf>) {
+        *self.seeds.lock().unwrap() = paths;
+        self.ready.store(true, Ordering::Release);
+    }
+    pub(super) fn changed(&self, paths: impl Iterator<Item = PathBuf>) {
+        let mut dirty = self.dirty.lock().unwrap();
+        for path in paths {
+            if dirty.len() < 8192 {
+                dirty.insert(path);
+            }
+        }
+    }
+}
+
+fn fold(text: &str) -> String {
+    text.to_lowercase()
+        .replace('ي', "ی")
+        .replace('ك', "ک")
+        .replace('\u{200c}', "")
+}
+
+fn permitted(path: &Path, roots: &[PathBuf], settings: &Settings) -> bool {
+    roots.iter().any(|root| path.starts_with(root))
+        && !path.iter().any(|p| {
+            p.eq_ignore_ascii_case("$RECYCLE.BIN") || p.eq_ignore_ascii_case("System Volume Information")
+        })
+        && !excluded(
+            &PathBuf::from(path.to_string_lossy().to_lowercase()),
+            &settings.indexing.excluded_paths,
+        )
+}
+
+// The regular scan supplies only its gaps. Each directory and its children
+// are committed together. Cancellation leaves unfinished work in the queue.
 impl Engine {
     pub fn disk_search(
         &self,
@@ -215,182 +259,227 @@ impl Engine {
         scope: SearchScope,
         cancelled: impl Fn() -> bool,
         mut publish: impl FnMut(Vec<SearchResult>) -> bool,
-    ) {
-        let settings = self.settings_snapshot();
+    ) -> anyhow::Result<()> {
         let text = query.trim();
         if text.is_empty() {
-            return;
+            return Ok(());
         }
+        let settings = self.settings_snapshot();
         let filters = SearchFilters::default();
         if let Some(raw) = literal(text) {
             let hits: Vec<_> = lookup(raw, scope, &filters, &settings).into_iter().collect();
             self.remember_results(&hits);
             publish(hits);
-            return;
+            return Ok(());
         }
-        let fold = |s: &str| {
-            s.to_lowercase()
-                .replace('ي', "ی")
-                .replace('ك', "ک")
-                .replace('\u{200c}', "")
-        };
         let needle = fold(text);
         let words: Vec<_> = needle.split_whitespace().collect();
         if words.is_empty() {
-            return;
+            return Ok(());
         }
-        let mut roots = self.configured_roots();
-        roots.retain(|r| {
-            local_disk(r) && lookup(&r.to_string_lossy(), SearchScope::Folders, &filters, &settings).is_some()
-        });
-        roots.reverse();
-        let mut stack = Vec::new();
-        let mut delayed = Vec::new();
-        let mut priority = std::collections::VecDeque::from(roots);
-        let user = std::env::var("USERNAME").unwrap_or_default().to_lowercase();
-        let exclusions: Vec<_> = settings
-            .indexing
-            .excluded_paths
-            .iter()
-            .map(|p| p.trim().to_lowercase())
-            .filter(|p| !p.is_empty())
+        let roots: Vec<_> = self
+            .configured_roots()
+            .into_iter()
+            .filter(|p| local_disk(p))
             .collect();
-        let mut best: Vec<((u8, std::cmp::Reverse<i64>, usize), SearchResult)> = Vec::new();
-        let mut dirty = false;
-        let mut last = Instant::now();
-        let mut first = true;
-        let mut found_root = false;
-        let emit = |items: &[((u8, std::cmp::Reverse<i64>, usize), SearchResult)],
-                    send: &mut dyn FnMut(Vec<SearchResult>) -> bool| {
-            let rows: Vec<_> = items.iter().map(|x| x.1.clone()).collect();
-            self.remember_results(&rows);
-            send(rows)
-        };
-        while let Some(dir) = priority
-            .pop_front()
-            .or_else(|| stack.pop())
-            .or_else(|| delayed.pop())
-        {
+        while !self.gaps.ready.load(Ordering::Acquire) && self.background_running() {
             if cancelled() {
-                return;
+                return Ok(());
             }
-            let Ok(children) = std::fs::read_dir(&dir) else {
-                continue;
-            };
-            found_root = true;
-            let shallow = dir.components().count() < 5;
-            for child in children.flatten() {
-                if cancelled() {
-                    return;
+            std::thread::sleep(std::time::Duration::from_millis(75));
+        }
+        let mut guard = self.gaps.db.lock().unwrap();
+        if cancelled() {
+            return Ok(());
+        }
+        if guard.is_none() {
+            // SQLite's empty filename creates a private temporary database.
+            let db = Connection::open("")?;
+            db.execute_batch(
+                "PRAGMA cache_size=-3072;
+             CREATE TABLE dirs(id INTEGER PRIMARY KEY,path TEXT UNIQUE, pending INTEGER DEFAULT 1);
+             CREATE INDEX todo ON dirs(pending,id) WHERE pending=1;
+             CREATE TABLE names(parent INTEGER,name TEXT,folded TEXT,folder INTEGER,modified INTEGER);
+             CREATE INDEX by_dir ON names(parent);",
+            )?;
+            *guard = Some(db);
+        }
+        let db = guard.as_mut().unwrap();
+        {
+            let tx = db.transaction()?;
+            for path in std::mem::take(&mut *self.gaps.dirty.lock().unwrap()) {
+                if permitted(&path, &roots, &settings) {
+                    tx.execute(
+                        "INSERT INTO dirs(path) VALUES(?) ON CONFLICT(path) DO UPDATE SET pending=1",
+                        [path.to_string_lossy().as_ref()],
+                    )?;
                 }
-                if dirty && last.elapsed().as_millis() > 180 {
-                    if !emit(&best, &mut publish) {
-                        return;
+            }
+            for path in std::mem::take(&mut *self.gaps.seeds.lock().unwrap()) {
+                if permitted(&path, &roots, &settings) {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO dirs(path) VALUES(?)",
+                        [path.to_string_lossy().as_ref()],
+                    )?;
+                }
+            }
+            tx.commit()?;
+        }
+        let mut best: Vec<((u8, std::cmp::Reverse<i64>, usize), SearchResult)> = vec![];
+        let mut last = Instant::now();
+        let mut dirty = false;
+        let mut consider =
+            |dir: &str, name: &str, key: &str, folder: bool, modified: i64, finish: bool| -> bool {
+                if !finish
+                    && !(scope == SearchScope::Files && folder || scope == SearchScope::Folders && !folder)
+                    && words.iter().all(|w| key.contains(w))
+                {
+                    let rank = if key == needle {
+                        0
+                    } else if key.starts_with(&needle) {
+                        1
+                    } else {
+                        2
+                    };
+                    let score = (rank, std::cmp::Reverse(modified), key.len());
+                    let pos = best.partition_point(|x| x.0 <= score);
+                    if pos < 50 {
+                        let path = Path::new(dir).join(name);
+                        let raw = path.to_string_lossy();
+                        if permitted(&path, &roots, &settings)
+                            && !best.iter().any(|x| x.1.path.as_deref() == Some(raw.as_ref()))
+                        {
+                            if let Some(row) = lookup(&raw, scope, &filters, &settings) {
+                                best.insert(pos, (score, row));
+                                best.truncate(50);
+                                dirty = true;
+                            }
+                        }
                     }
+                }
+                if dirty && (finish || best.len() == 1 || last.elapsed().as_millis() > 180) {
+                    let rows: Vec<_> = best.iter().map(|x| x.1.clone()).collect();
+                    self.remember_results(&rows);
                     dirty = false;
                     last = Instant::now();
+                    return publish(rows);
                 }
-                let Ok(meta) = child.metadata() else { continue };
-                if meta.file_attributes() & 0x400 != 0 {
-                    continue;
+                true
+            };
+        {
+            let mut stmt=db.prepare("SELECT d.path,n.name,n.folded,n.folder,n.modified FROM names n JOIN dirs d ON d.id=n.parent WHERE d.pending=0 AND instr(n.folded,?)>0")?;
+            let mut rows = stmt.query([words[0]])?;
+            while let Some(row) = rows.next()? {
+                if cancelled()
+                    || !consider(
+                        row.get_ref(0)?.as_str()?,
+                        row.get_ref(1)?.as_str()?,
+                        row.get_ref(2)?.as_str()?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        false,
+                    )
+                {
+                    return Ok(());
                 }
-                let name = child.file_name();
-                let name = name.to_string_lossy();
-                if meta.is_dir() {
-                    if ["$RECYCLE.BIN", "System Volume Information"]
-                        .iter()
-                        .any(|x| name.eq_ignore_ascii_case(x))
-                    {
-                        continue;
-                    }
-                    let path = child.path();
-                    let lower = PathBuf::from(path.to_string_lossy().to_lowercase());
-                    if exclusions.iter().any(|x| {
-                        if x.contains(['\\', '/']) {
-                            lower.starts_with(x)
-                        } else {
-                            lower.iter().any(|part| part == std::ffi::OsStr::new(x))
-                        }
-                    }) {
-                        continue;
-                    }
-                    let key = name.to_lowercase();
-                    if shallow
-                        && (key == user
-                            || matches!(
-                                key.as_str(),
-                                "users"
-                                    | "downloads"
-                                    | "desktop"
-                                    | "documents"
-                                    | "pictures"
-                                    | "videos"
-                                    | "music"
-                                    | "onedrive"
-                            ))
-                    {
-                        priority.push_back(path);
-                    } else if shallow
-                        && matches!(
-                            key.as_str(),
-                            "windows" | "program files" | "program files (x86)" | "appdata" | "programdata"
-                        )
-                    {
-                        delayed.push(path);
-                    } else if dir.components().count() == 2 {
-                        priority.push_back(path);
-                    } else {
-                        stack.push(path);
-                    }
+            }
+        }
+        while !cancelled() {
+            let tx = db.transaction()?;
+            let mut done = false;
+            for _ in 0..64 {
+                if cancelled() {
+                    break;
                 }
-                if (scope == SearchScope::Files && meta.is_dir())
-                    || (scope == SearchScope::Folders && !meta.is_dir())
+                let next: Option<(i64, String)> = tx
+                    .query_row(
+                        "SELECT id,path FROM dirs WHERE pending=1 ORDER BY id LIMIT 1",
+                        [],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()?;
+                let Some((id, dir)) = next else {
+                    done = true;
+                    break;
+                };
+                tx.execute("DELETE FROM names WHERE parent=?", [id])?;
+                tx.execute("UPDATE dirs SET pending=0 WHERE id=?", [id])?;
+                if !permitted(Path::new(&dir), &roots, &settings)
+                    || lookup(&dir, SearchScope::Folders, &filters, &settings).is_none()
                 {
                     continue;
                 }
-                let key = fold(&name);
-                if !words.iter().all(|w| key.contains(w)) {
+                let Ok(list) = std::fs::read_dir(&dir) else {
                     continue;
-                }
-                let rank = if key == needle {
-                    0
-                } else if key.starts_with(&needle) {
-                    1
-                } else {
-                    2
                 };
-                let modified = meta
-                    .modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                    .map_or(0, |d| d.as_millis() as i64);
-                let score = (rank, std::cmp::Reverse(modified), key.len());
-                let pos = best.partition_point(|x| x.0 <= score);
-                if pos >= 50 {
-                    continue;
-                }
-                let path = child.path();
-                let raw = path.to_string_lossy();
-                if best.iter().any(|x| x.1.path.as_deref() == Some(raw.as_ref())) {
-                    continue;
-                }
-                if let Some(result) = lookup(&raw, scope, &filters, &settings) {
-                    best.insert(pos, (score, result));
-                    best.truncate(50);
-                    dirty = true;
-                    if first {
-                        if !emit(&best, &mut publish) {
-                            return;
+                let mut insert = tx.prepare_cached("INSERT INTO names VALUES(?,?,?,?,?)")?;
+                let mut enqueue = tx.prepare_cached("INSERT OR IGNORE INTO dirs(path) VALUES(?)")?;
+                for child in list.flatten() {
+                    if cancelled() {
+                        return Ok(());
+                    }
+                    let Ok(meta) = child.metadata() else { continue };
+                    if meta.file_attributes() & 0x400 != 0 {
+                        continue;
+                    }
+                    let path = child.path();
+                    if meta.is_dir() {
+                        if !permitted(&path, &roots, &settings) {
+                            continue;
                         }
-                        first = false;
-                        dirty = false;
-                        last = Instant::now();
+                        enqueue.execute([path.to_string_lossy().as_ref()])?;
+                    }
+                    let name = child.file_name().to_string_lossy().into_owned();
+                    let key = fold(&name);
+                    let modified = meta
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                        .map_or(0, |d| d.as_millis() as i64);
+                    insert.execute(params![id, name, key, meta.is_dir(), modified])?;
+                    if !consider(&dir, &name, &key, meta.is_dir(), modified, false) {
+                        return Ok(());
                     }
                 }
             }
+            tx.commit()?;
+            if done {
+                break;
+            }
         }
-        if !cancelled() && (dirty || !found_root || first) {
-            emit(&best, &mut publish);
+        if !cancelled() {
+            consider("", "", "", false, 0, true);
         }
+        Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn gaps_resume_and_only_reread_changed_directories() {
+    let base = std::env::temp_dir().join(format!("photon-gap-{}-{}", std::process::id(),now_ms()));
+    let root=base.join("watched");
+    let skipped=root.join("target");
+    let sub=skipped.join("inner");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::write(root.join("normal.txt"),"").unwrap();
+    std::fs::write(sub.join("first.txt"),"").unwrap();
+    let engine=Arc::new(Engine::open(EngineConfig{data_dir:base.join("profile"),legacy_db:None,version:"test".into()}).unwrap());
+    engine.settings.write().unwrap().indexing.roots=vec![RootConfig{path:root.display().to_string(),enabled:true,mode:RootMode::NamesOnly}];
+    scan_into_index(&engine,&[root.clone()],false);
+    let search=|q:&str|{
+        let mut rows=vec![];
+        engine.disk_search(q,SearchScope::All,||false,|r|{rows=r;true}).unwrap();
+        rows
+    };
+    assert!(search("normal.txt").is_empty());
+    assert_eq!(search("first.txt").len(),1);
+    std::fs::write(sub.join("fresh.txt"),"").unwrap();
+    assert!(search("fresh.txt").is_empty());
+    engine.gaps.changed(std::iter::once(sub.clone()));
+    assert_eq!(search("fresh.txt").len(),1);
+    std::fs::remove_file(sub.join("first.txt")).unwrap();
+    assert!(search("first.txt").is_empty());
+    drop(engine);
+    std::fs::remove_dir_all(base).unwrap();
 }

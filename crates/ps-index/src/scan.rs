@@ -172,6 +172,7 @@ struct RawDir {
 }
 
 struct DirRead {
+    skipped: Vec<PathBuf>,
     files: Vec<RawFile>,
     dirs: Vec<RawDir>,
     errors: usize,
@@ -202,6 +203,7 @@ fn is_reparse(_meta: &std::fs::Metadata) -> bool {
 fn read_one_dir(path: &str, excl: &Exclusions) -> Result<DirRead, ()> {
     let rd = std::fs::read_dir(path).map_err(|_| ())?;
     let mut out = DirRead {
+        skipped: Vec::new(),
         files: Vec::new(),
         dirs: Vec::new(),
         errors: 0,
@@ -234,6 +236,10 @@ fn read_one_dir(path: &str, excl: &Exclusions) -> Result<DirRead, ()> {
         if meta.is_dir() {
             let child = join_path(path, &name);
             if excl.skip_dir(&name, &child) {
+                if DEFAULT_JUNK_DIRS.iter().any(|n| name.eq_ignore_ascii_case(n))
+                    && !["$RECYCLE.BIN","System Volume Information"].iter().any(|n|name.eq_ignore_ascii_case(n)) {
+                    out.skipped.push(PathBuf::from(child));
+                }
                 continue;
             }
             out.dirs.push(RawDir {
@@ -285,6 +291,7 @@ pub fn scan(options: ScanOptions<'_>) -> (FilenameIndex, ScanStats) {
         options.junk_dirs
     };
     let excl = Exclusions::new(options.excluded, junk);
+    let mut skipped = Vec::new();
     let mut builder = IndexBuilder::new();
     let mut errors = 0usize;
     let mut cancelled = false;
@@ -335,15 +342,17 @@ pub fn scan(options: ScanOptions<'_>) -> (FilenameIndex, ScanStats) {
                         .collect()
                 });
 
-                for (result, &(_,parent_id)) in results.into_iter().zip(chunk) {
+                for (result, &(ref parent,parent_id)) in results.into_iter().zip(chunk) {
                     let dr = match result {
                         Ok(dr) => dr,
                         Err(()) => {
+                            skipped.push(PathBuf::from(parent));
                             errors += 1;
                             continue;
                         }
                     };
 
+                    skipped.extend(dr.skipped);
                     errors += dr.errors;
                     for f in dr.files {
                         builder.push_entry(parent_id, &f.name, EntryKind::File, f.size, f.modified);
@@ -375,6 +384,7 @@ pub fn scan(options: ScanOptions<'_>) -> (FilenameIndex, ScanStats) {
 
     builder.errors += errors;
     let (index, mut stats) = builder.finish_with_stats();
+    stats.skipped = skipped;
     stats.elapsed_ms = started.elapsed().as_secs_f32() * 1000.0;
     (index, stats)
 }

@@ -171,7 +171,7 @@ export default function IslandView() {
     }, 240);
     return () => { cancelled = true; window.clearTimeout(timer); stop?.(); };
   }, [diskActive, query, scope]);
-  const liveSearch = !diskMode && bootstrap.ready && activeCard === "search" && visibility === "shown" && !!query.trim();
+  const liveSearch = bootstrap.ready && activeCard === "search" && visibility === "shown" && !!query.trim();
   useEffect(() => {
     if (!liveSearch || !isTauriRuntime()) return;
     let disposed = false;
@@ -193,12 +193,22 @@ export default function IslandView() {
   const indexed = useIslandSearch(
     scope,
     query,
-    !diskMode && bootstrap.ready && activeCard === "search" && visibility !== "hidden",
+    bootstrap.ready && activeCard === "search" && visibility !== "hidden",
     indexRevision,
     true,
   );
 
-  const searchState = diskActive ? disk : indexed;
+  const combined = useMemo(() => {
+    if (!diskActive || !disk.results.length) return indexed.results;
+    const seen = new Set(indexed.results.map(row => (row.path || row.id).toLowerCase()));
+    const extra = disk.results.filter(row => !seen.has((row.path || row.id).toLowerCase()));
+    return [...extra, ...indexed.results];
+  }, [diskActive, disk.results, indexed.results]);
+  const searchState = diskActive ? {
+    results: combined,
+    pending: disk.pending || indexed.pending,
+    error: combined.length ? null : disk.error,
+  } : indexed;
   const stageParam = Number(new URLSearchParams(window.location.search).get("stage") ?? "0");
   const monitor = useMemo(() => {
     const id = settings?.placement?.monitor;

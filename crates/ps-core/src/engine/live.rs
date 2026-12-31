@@ -9,6 +9,7 @@ pub(super) struct Changes {
     watcher: Option<RecommendedWatcher>,
     roots: Vec<PathBuf>,
     rx: Receiver<PathBuf>,
+    missed: Receiver<PathBuf>,
     pending: HashSet<PathBuf>,
     overflow: Arc<AtomicBool>,
     reconcile: bool,
@@ -22,6 +23,7 @@ pub(super) struct Changes {
 impl Changes {
     pub(super) fn new() -> Self {
         let (tx, rx) = mpsc::sync_channel(8192);
+        let (gap_tx, missed) = mpsc::sync_channel(4096);
         let overflow = Arc::new(AtomicBool::new(false));
         let flag = overflow.clone();
         let watcher = notify::recommended_watcher(move |ev: notify::Result<notify::Event>| match ev {
@@ -43,6 +45,10 @@ impl Changes {
                                 .any(|d| name.eq_ignore_ascii_case(d))
                         })
                     }) {
+                        if let Some(parent)=path.parent() {
+                            let dir=if path.file_name().is_some_and(|name|ps_index::DEFAULT_JUNK_DIRS.iter().any(|x|name.eq_ignore_ascii_case(x))) {path.as_path()} else {parent};
+                            let _=gap_tx.try_send(dir.to_owned());
+                        }
                         continue;
                     }
                     if tx.try_send(path).is_err() {
@@ -57,6 +63,7 @@ impl Changes {
             watcher,
             roots: vec![],
             rx,
+            missed,
             pending: HashSet::new(),
             overflow,
             reconcile: false,
@@ -89,6 +96,7 @@ impl Changes {
     }
 
     pub(super) fn poll(&mut self, engine: &Arc<Engine>) {
+        engine.gaps.changed(self.missed.try_iter().take(4096));
         let roots = engine.configured_roots();
         let paused = engine.paused.load(Ordering::SeqCst);
         let wanted: Vec<_> = roots.iter().filter(|p| !paused && p.is_dir()).cloned().collect();

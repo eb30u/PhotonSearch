@@ -149,7 +149,7 @@ export function SearchCard({
         </span>
         <button type="button" className="island-disk-search" aria-pressed={diskMode}
           aria-label="Live disk search" aria-busy={diskMode && pending}
-          title={diskMode ? "Return to indexed search" : "Live search · Scan drives for missing files"}
+          title={diskMode ? "Return to indexed search" : "Search folders missed by the index"}
           onMouseDown={e => e.preventDefault()} onClick={toggleDisk}>
           <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
             <path d="M21.3 9a9.7 9.7 0 1 1-6.2-6.2M17.4 12a5.4 5.4 0 1 1-5.4-5.4M12 12l8-8"/>
@@ -205,7 +205,7 @@ export function SearchCard({
             }}
           />
           {diskMode && hasQuery && <div role="status" className="island-disk-status">
-            {error ? "Search interrupted" : pending ? "Searching drives…" : "Search complete"} · {results.length === 50 ? "Top 50" : results.length}
+            {error ? "Search interrupted" : pending ? "Checking missed folders…" : "Search complete"} · {results.length} results
           </div>}
           <ScrollArea className="min-h-0 flex-1">
           <div className="island-results" id="island-search-results" role="listbox" aria-label="Search results">
