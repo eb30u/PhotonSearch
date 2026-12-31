@@ -1,14 +1,29 @@
 <div align="center">
-  <img src="Mono-Icon.svg" width="100" alt="PhotonSearch icon">
+  <img src="Mono-Icon.svg" width="76" alt="">
   <h1>PhotonSearch</h1>
-  <p>A keyboard-first search launcher for Windows 11.</p>
+  <p>Find files, folders and apps on Windows 11 without leaving the keyboard.</p>
+  <a href="https://github.com/eb30u/PhotonSearch/releases/latest/download/PhotonSearch-Setup-x64.exe"><strong>Download for Windows x64</strong></a> · <a href="https://github.com/eb30u/PhotonSearch/releases/latest">Release notes and SHA-256</a> · <a href="BUILD-ISLAND.md">Build guide</a>
 </div>
 
-Press **Alt + Space** to open the floating search bar. Type to find files, folders and apps. Use **Ctrl + Up** or **Ctrl + Down** to switch between Search, Media, Reminders and Notes.
+## Find something with Alt + Space
+
+Type part of a file or app name. In the examples below, `arch` finds documents and a folder, while `code` finds Visual Studio Code.
+
+<p align="center">
+  <img src="docs/images/file-search.png" width="53%" alt="Search results for arch grouped into documents and folders">
+  <img src="docs/images/app-search.png" width="45%" alt="Visual Studio Code in the Apps results">
+</p>
+
+*Desktop UI preview with sample files and apps.*
+
+| Shortcut | Action |
+| --- | --- |
+| **Alt + Space** | Show the floating search bar |
+| **Ctrl + Up** or **Ctrl + Down** | Switch cards |
+| **F5** | Refresh the file index |
+| **Ctrl + Q** | Quit while the launcher is open |
 
 ## Download for Windows x64
-
-[Download the PhotonSearch installer](https://github.com/eb30u/PhotonSearch/releases/latest/download/PhotonSearch-Setup-x64.exe) or [view the release notes and SHA-256 checksum](https://github.com/eb30u/PhotonSearch/releases/latest).
 
 Download **PhotonSearch-Setup-x64.exe** and run it. If you are using the portable edition, open it and press **Ctrl + Q** before installing.
 
