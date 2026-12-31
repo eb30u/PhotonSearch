@@ -149,6 +149,17 @@ describe("V9 island geometry", () => {
 });
 
 describe("V9 island surface", () => {
+  it("toggles direct disk search beside the logo and restores indexed mode with Escape", async () => {
+    const element = await renderIsland();
+    const button = element.querySelector<HTMLButtonElement>(".island-brand + .island-disk-search")!;
+    expect(button.getAttribute("aria-pressed")).toBe("false");
+    await act(async () => { button.click(); });
+    expect(button.getAttribute("aria-pressed")).toBe("true");
+    expect(document.activeElement).toBe(element.querySelector(".island-search-input"));
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", {key:"Escape"})); });
+    expect(button.getAttribute("aria-pressed")).toBe("false");
+  });
+
   it("searches using the selected filter", async () => {
     const search = vi.spyOn(api, "search");
     const element = await renderIsland();

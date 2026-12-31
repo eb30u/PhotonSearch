@@ -563,6 +563,26 @@ fn confirm_native_action(state: tauri::State<'_, AppState>, command: NativeComma
     state.engine.confirm_destructive(command)
 }
 
+static DISK_JOB: AtomicUsize = AtomicUsize::new(0);
+
+#[tauri::command]
+fn stop_disk_search() {
+    DISK_JOB.fetch_add(1, Ordering::SeqCst);
+}
+
+#[tauri::command]
+async fn disk_search(
+    state: tauri::State<'_, AppState>, query: String, scope: ps_ipc::SearchScope,
+    updates: tauri::ipc::Channel<Vec<ps_ipc::SearchResult>>,
+) -> Result<(), String> {
+    let engine = state.engine.clone();
+    let job = DISK_JOB.fetch_add(1, Ordering::SeqCst) + 1;
+    tauri::async_runtime::spawn_blocking(move || {
+        let cancelled = || DISK_JOB.load(Ordering::SeqCst) != job;
+        engine.disk_search(&query, scope, cancelled, |rows| !cancelled() && updates.send(rows).is_ok());
+    }).await.map_err(|e|e.to_string())
+}
+
 #[tauri::command]
 fn index_revision(state: tauri::State<'_, AppState>) -> i64 {
     state.engine.index_revision()
@@ -1293,13 +1313,14 @@ fn main() {
                                 };
                                 const verify=(tag,title)=>window.__TAURI_INTERNALS__.invoke('perf_mark',{
                                     label:tag+'-'+[...document.querySelectorAll('.island-result-row .filename')].some(x=>x.title===title),epochMs:Date.now()});
+                                if(location && __DISK__) document.querySelector('.island-disk-search')?.click();
                                 type('PhotonLiveCheck');
                                 setTimeout(()=>verify('before','PhotonLiveCheck.txt'),550);
                                 setTimeout(()=>verify('live-file','PhotonLiveCheck.txt'),3750);
                                 setTimeout(()=>verify('live-folder','PhotonLiveCheckFolder'),3800);
                                 setTimeout(()=>type(__LITERAL__),4100);
                                 setTimeout(()=>verify('direct-path','مسیر نمونه.txt'),5300);
-                            })()"#.replace("__LITERAL__", &literal);
+                            })()"#.replace("__LITERAL__", &literal).replace("__DISK__", if std::env::args().any(|a|a=="--verify-disk") {"true"} else {"false"});
                             let _ = w.eval(&script);
                             pause(6500);
                             dismiss_island(&w);
@@ -1351,6 +1372,8 @@ fn main() {
             confirm_native_action,
             get_status,
             index_revision,
+            disk_search,
+            stop_disk_search,
             get_settings,
             update_settings,
             get_activity,

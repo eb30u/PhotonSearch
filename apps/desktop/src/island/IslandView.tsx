@@ -142,7 +142,36 @@ export default function IslandView() {
   const hideRef = useRef<() => void>(() => undefined);
 
   const [indexRevision, setIndexRevision] = useState(0);
-  const liveSearch = bootstrap.ready && activeCard === "search" && visibility === "shown" && !!query.trim();
+  const [diskMode, setDiskMode] = useState(false);
+  const [disk, setDisk] = useState<{ results: SearchResult[]; pending: boolean; error: string | null }>({ results: [], pending: false, error: null });
+  const diskActive = diskMode && activeCard === "search" && visibility === "shown";
+  useEffect(() => {
+    if (!diskActive) setDiskMode(false);
+    if (!diskActive || !query.trim()) {
+      setDisk({ results: [], pending: false, error: null });
+      return;
+    }
+    let cancelled = false;
+    let stop: (() => void) | undefined;
+    setDisk({ results: [], pending: true, error: null });
+    const timer = window.setTimeout(async () => {
+      try {
+        const { invoke, Channel } = await import("@tauri-apps/api/core");
+        if (cancelled) return;
+        const updates = new Channel<SearchResult[]>();
+        updates.onmessage = results => {
+          if (!cancelled) setDisk(old => ({ ...old, results }));
+        };
+        stop = () => { void invoke("stop_disk_search").catch(() => {}); };
+        await invoke("disk_search", { query, scope, updates });
+        if (!cancelled) setDisk(old => ({ ...old, pending: false }));
+      } catch {
+        if (!cancelled) setDisk({ results: [], pending: false, error: "Disk search failed. Try again." });
+      }
+    }, 240);
+    return () => { cancelled = true; window.clearTimeout(timer); stop?.(); };
+  }, [diskActive, query, scope]);
+  const liveSearch = !diskMode && bootstrap.ready && activeCard === "search" && visibility === "shown" && !!query.trim();
   useEffect(() => {
     if (!liveSearch || !isTauriRuntime()) return;
     let disposed = false;
@@ -161,14 +190,15 @@ export default function IslandView() {
     return () => { disposed = true; window.clearTimeout(timer); };
   }, [liveSearch]);
 
-  const searchState = useIslandSearch(
+  const indexed = useIslandSearch(
     scope,
     query,
-    bootstrap.ready && activeCard === "search" && visibility !== "hidden",
+    !diskMode && bootstrap.ready && activeCard === "search" && visibility !== "hidden",
     indexRevision,
     true,
   );
 
+  const searchState = diskActive ? disk : indexed;
   const stageParam = Number(new URLSearchParams(window.location.search).get("stage") ?? "0");
   const monitor = useMemo(() => {
     const id = settings?.placement?.monitor;
@@ -449,6 +479,7 @@ export default function IslandView() {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
+        if (diskMode) { setDiskMode(false); return; }
         backToCard();
         return;
       }
@@ -459,7 +490,7 @@ export default function IslandView() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [backToCard, switchRelative]);
+  }, [backToCard, switchRelative, diskMode]);
 
   useEffect(() => {
     let disposed = false;
@@ -646,6 +677,12 @@ export default function IslandView() {
               setCompact(!value.trim());
             }}
             scope={scope}
+            diskMode={diskMode}
+            toggleDisk={() => {
+              if (!diskMode && !["files", "folders"].includes(scope)) setScope("all");
+              setDiskMode(!diskMode);
+              inputRef.current?.focus();
+            }}
             onScope={setScope}
             results={searchState.results}
             pending={searchState.pending}

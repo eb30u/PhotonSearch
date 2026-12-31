@@ -72,6 +72,7 @@ export function SearchCard({
   onFocus,
   inputRef,
   placeholder,
+  diskMode = false, toggleDisk,
   flashId = null,
 }: {
   compact: boolean;
@@ -87,6 +88,8 @@ export function SearchCard({
   inputRef: React.RefObject<HTMLInputElement | null>;
   placeholder: string;
   /** A result P.AI pointed at: selected, scrolled into view and briefly glowing. */
+  diskMode?: boolean;
+  toggleDisk?: () => void;
   flashId?: string | null;
 }) {
   const [activeIndex, setActiveIndex] = useState(0);
@@ -144,6 +147,15 @@ export function SearchCard({
         <span className="island-brand" aria-hidden="true">
           <Logo size={34} />
         </span>
+        <button type="button" className="island-disk-search" aria-pressed={diskMode}
+          aria-label="Live disk search" aria-busy={diskMode && pending}
+          title={diskMode ? "Return to indexed search" : "Live search · Scan drives for missing files"}
+          onMouseDown={e => e.preventDefault()} onClick={toggleDisk}>
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
+            <path d="M21.3 9a9.7 9.7 0 1 1-6.2-6.2M17.4 12a5.4 5.4 0 1 1-5.4-5.4M12 12l8-8"/>
+            <circle cx="12" cy="12" r="1.5" fill="currentColor"/>
+          </svg>
+        </button>
         <input
           ref={inputRef}
           className="island-search-input"
@@ -162,7 +174,7 @@ export function SearchCard({
               openActive();
             }
           }}
-          placeholder={placeholder}
+          placeholder={diskMode ? "Live search files and folders…" : placeholder}
           aria-label="Search"
           role="combobox"
           aria-expanded={!compact}
@@ -185,13 +197,16 @@ export function SearchCard({
             itemClassName="island-filter"
             look="radio"
             label="Search filters"
-            tabs={filters}
+            tabs={diskMode ? filters.slice(0, 3) : filters}
             value={scope}
             onChange={(id) => {
               onScope(id);
               inputRef.current?.focus();
             }}
           />
+          {diskMode && hasQuery && <div role="status" className="island-disk-status">
+            {error ? "Search interrupted" : pending ? "Searching drives…" : "Search complete"} · {results.length === 50 ? "Top 50" : results.length}
+          </div>}
           <ScrollArea className="min-h-0 flex-1">
           <div className="island-results" id="island-search-results" role="listbox" aria-label="Search results">
             {!hasQuery ? null : pending && results.length === 0 ? (
